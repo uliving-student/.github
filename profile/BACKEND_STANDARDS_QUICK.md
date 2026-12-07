@@ -37,7 +37,13 @@ Na retomada da mesma tarefa, não releia documentos que não mudaram.
 - A interface TypeScript não resolve a relação em runtime e não autoriza escrita no agregado externo.
 - Se muitos consumidores precisarem da mesma projeção, amplie o contrato público do proprietário.
 - Regra de negócio não fica em repository, entidade ORM, hook, DTO ou migration.
-- Nunca altere migration aplicada nem execute migration ou seed automaticamente.
+- Nunca altere migration aplicada; crie uma nova, reversível. Não execute migration nem seed por
+  conta própria: no ambiente, quem roda é o deploy do serviço.
+- `synchronize` do TypeORM é sempre `false` no código, nunca ligado por variável de ambiente.
+- Migration compatível com a versão anterior (expandir, depois contrair): renomear ou apagar o que
+  a versão no ar usa leva dois deploys.
+- Migration no deploy é serializada: com mais de uma réplica, trava (`GET_LOCK`) ou Job único antes
+  do rollout.
 
 ## Contratos, efeitos e segurança
 

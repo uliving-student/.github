@@ -187,6 +187,33 @@ domain <- application <- infrastructure/presentation
 - Escritas relacionadas usam uma transação e o mesmo `EntityManager`/`QueryRunner`.
 - Nunca altere migration aplicada; crie uma nova migration reversível.
 
+### Schema e migrations no deploy
+
+O schema muda só por migration versionada, aplicada pelo deploy do serviço. A migration roda antes ou
+durante o rollout, enquanto a versão anterior ainda atende; por isso ela precisa funcionar com as duas.
+
+- `synchronize` do TypeORM é sempre `false` no código. Não leia esse valor de variável de ambiente:
+  uma variável esquecida ligada altera ou apaga colunas na subida do pod, sem revisão nem reversão.
+- Migration compatível com a versão anterior (expandir, depois contrair):
+  - coluna ou tabela nova é opcional ou tem valor padrão;
+  - renomear, trocar tipo ou apagar o que a versão no ar lê ou escreve leva dois deploys: o primeiro
+    cria o novo e passa a usá-lo; o segundo, depois do primeiro estável em produção, remove o antigo;
+  - backfill grande vai em etapas, sem travar a tabela durante o rollout.
+- A execução no deploy é serializada. Duas execuções simultâneas na mesma base não podem acontecer:
+  - com mais de uma réplica ou HPA, use uma trava no banco (`GET_LOCK` no MySQL, em conexão dedicada)
+    ou um Job único antes do rollout;
+  - `typeorm migration:run && node dist/main` no comando do container só é aceito com uma réplica e
+    sem HPA; ao passar disso, troque pelo Job ou pela trava.
+- Falha de migration interrompe o deploy e deixa a versão anterior no ar. Não engula o erro para o
+  pod subir.
+- Agentes e desenvolvedores não rodam migration contra stage ou produção à mão; quem roda é o deploy.
+
+<!-- TODO(JIRA): remover o `DB_SYNC` de `src/config/mysqldb.config.ts` do uliving-packages (o
+`synchronize` lido de variável). Motivo: a regra acima vale para todos os back-ends, mas a mudança no
+pacote entra junto com a versão 7.0 (separação dos bancos, uliving-packages#54) para não publicar uma
+6.x só para isso. Repositórios afetados: uliving-packages e os back-ends que usam a configuração MySQL
+dele. Remover após publicar a versão sem `DB_SYNC` e atualizar os consumidores. -->
+
 ### MongoDB
 
 - Injete `Model<T>` com `@InjectModel` no repository concreto.
