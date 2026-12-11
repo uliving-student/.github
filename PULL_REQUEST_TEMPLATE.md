@@ -55,6 +55,7 @@ flowchart TD
 - [ ] Não foram incluídos segredos nem dados pessoais, financeiros ou de produção.
 - [ ] Migrations novas foram revisadas e nenhuma migration já aplicada foi alterada.
 - [ ] Migrations novas funcionam com a versão anterior ainda no ar (expandir, depois contrair).
+- [ ] Migrations rodam pelo executor com trava no Job do `infra-gcp`, nunca na subida do pod.
 - [ ] Alterações incompatíveis de API ou eventos foram identificadas e comunicadas.
 - [ ] O plano de rollback foi considerado para mudanças de maior risco.
 - [ ] Em regra de negócio de alto impacto, avaliei feature flag e registrei a decisão e a estratégia

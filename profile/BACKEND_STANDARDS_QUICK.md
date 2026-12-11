@@ -42,8 +42,11 @@ Na retomada da mesma tarefa, não releia documentos que não mudaram.
 - `synchronize` do TypeORM é sempre `false` no código, nunca ligado por variável de ambiente.
 - Migration compatível com a versão anterior (expandir, depois contrair): renomear ou apagar o que
   a versão no ar usa leva dois deploys.
-- Migration no deploy é serializada: com mais de uma réplica, trava (`GET_LOCK`) ou Job único antes
-  do rollout.
+- Migration roda num Job do `infra-gcp` antes do rollout (`npm run migration:deploy`), nunca na
+  subida do pod: o Deployment sobe com `node dist/main` e depende do Job.
+- Toda execução passa pelo executor `run-migrations.ts`, com trava
+  `GET_LOCK('migrations:' + DATABASE())`; `migration:up` é o mesmo executor, para o banco local.
+- Seed não roda no deploy; dado de referência obrigatório vira migration.
 
 ## Contratos, efeitos e segurança
 
