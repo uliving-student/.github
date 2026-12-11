@@ -189,8 +189,8 @@ domain <- application <- infrastructure/presentation
 
 ### Schema e migrations no deploy
 
-O schema muda só por migration versionada, aplicada pelo deploy do serviço. A migration roda antes ou
-durante o rollout, enquanto a versão anterior ainda atende; por isso ela precisa funcionar com as duas.
+O schema muda só por migration versionada, aplicada pelo deploy do serviço. A migration roda antes do
+rollout, enquanto a versão anterior ainda atende; por isso ela precisa funcionar com as duas.
 
 - `synchronize` do TypeORM é sempre `false` no código. Não leia esse valor de variável de ambiente:
   uma variável esquecida ligada altera ou apaga colunas na subida do pod, sem revisão nem reversão.
@@ -199,14 +199,65 @@ durante o rollout, enquanto a versão anterior ainda atende; por isso ela precis
   - renomear, trocar tipo ou apagar o que a versão no ar lê ou escreve leva dois deploys: o primeiro
     cria o novo e passa a usá-lo; o segundo, depois do primeiro estável em produção, remove o antigo;
   - backfill grande vai em etapas, sem travar a tabela durante o rollout.
-- A execução no deploy é serializada. Duas execuções simultâneas na mesma base não podem acontecer:
-  - com mais de uma réplica ou HPA, use uma trava no banco (`GET_LOCK` no MySQL, em conexão dedicada)
-    ou um Job único antes do rollout;
-  - `typeorm migration:run && node dist/main` no comando do container só é aceito com uma réplica e
-    sem HPA; ao passar disso, troque pelo Job ou pela trava.
+- **Migration roda num Job do Kubernetes antes do rollout, nunca na subida do pod.** O Deployment sobe
+  só o serviço (`node dist/main`). `typeorm migration:run && node dist/main` no `start:prod` não é
+  mais aceito, nem com uma réplica.
+- **Toda execução passa por um executor com trava**, inclusive a do Job: duas execuções simultâneas na
+  mesma base não podem acontecer (deploy cancelado no meio que deixa um Job vivo, execução à mão,
+  rollout com `maxSurge`). DDL em MySQL não é transacional.
 - Falha de migration interrompe o deploy e deixa a versão anterior no ar. Não engula o erro para o
   pod subir.
+- Seed não roda no deploy. Dado de referência obrigatório (papéis, permissões, catálogos) vira
+  migration versionada; o restante fica num comando explícito (`npm run seed:up`).
 - Agentes e desenvolvedores não rodam migration contra stage ou produção à mão; quem roda é o deploy.
+
+#### No repositório do serviço
+
+- `migration-runner.ts` (em `infrastructure`, junto do `DataSource` das migrations) expõe
+  `runPendingMigrations(connection)`:
+  - abre um `QueryRunner` próprio, porque a trava pertence à conexão; uma query do pool poderia
+    soltá-la a partir de outra;
+  - pega `GET_LOCK(CONCAT('migrations:', DATABASE()), 120)`. O nome leva a base porque `GET_LOCK` vale
+    para a instância MySQL inteira, que é compartilhada; sem a base, um serviço esperaria o outro;
+  - trava não obtida (`0` ou `NULL`) é falha, e não licença para seguir;
+  - roda `runMigrations()` e, num `finally`, solta a trava (só se a pegou) e devolve a conexão.
+- `run-migrations.ts` é a entrada: inicializa o `DataSource`, chama o executor, registra no log o que
+  aplicou ou "Nenhuma migration pendente." e, em qualquer falha, termina com `process.exitCode = 1`.
+  Use um `DataSource` próprio quando o da CLI já se inicializa na importação.
+- Scripts no `package.json`, que são o contrato com o `infra-gcp`:
+  - `migration:deploy`: `node dist/<caminho>/run-migrations.js` (a imagem só tem o `dist`, sem
+    ts-node). É o comando do Job;
+  - `migration:up`: `npm run build && npm run migration:deploy`, para o banco local, com a mesma trava;
+  - `start:prod`: `node dist/main`. Durante a transição, antes de o Job existir na stack, pode ser
+    `node dist/<caminho>/run-migrations.js && node dist/main`, nunca a CLI do TypeORM;
+  - `migration:down` e `migration:generate` seguem pela CLI, à mão.
+- Teste do executor com uma conexão falsa: ordem trava → migrations → solta → devolve; nada pendente;
+  nome da trava e espera; trava não obtida (`0` e `NULL`); migration que falha solta a trava; falha ao
+  conectar; e os scripts `migration:deploy`, `migration:up` e `start:prod`.
+- O `AGENTS.md` registra a regra ("migration no deploy, por Job, nunca na subida") e o README tem a
+  seção "Migrations no deploy" com o diagrama do fluxo.
+
+#### Na stack do `infra-gcp`
+
+- `Job` `<app>-migrations` com a mesma imagem do deploy, comando `npm run migration:deploy`, as mesmas
+  variáveis `MYSQL_*` do pod (senha por `secretKeyRef`), `NODE_OPTIONS` e `resources`. Sem porta nem
+  probe.
+- O `Deployment` tem `dependsOn: [migrationsJob]` e `command: ['node', 'dist/main']`. O provider do
+  Kubernetes espera o Job ficar `Complete` e falha na hora com `Failed`.
+- `backoffLimit: 0` (repetir às cegas uma DDL que parou no meio pode piorar o estado),
+  `activeDeadlineSeconds: 300`, `restartPolicy: 'Never'` e `customTimeouts` de 10 min. A espera da
+  trava (120 s) cabe no prazo do Job.
+- `replaceOnChanges: ['spec']` cria um Job novo por imagem; `pulumi.com/replaceUnready: 'true'` faz o
+  deploy seguinte criar outro em vez de esperar pelo que falhou.
+- Rótulo próprio `app: <app>-migrations`: com `app: <app>`, o pod do Job entraria no `Service`.
+- `migrations-image` (opcional, padrão `image`): no rollback só da aplicação, mantém o Job na imagem do
+  último que concluiu, para o preview mostrar que só o Deployment muda.
+- **Ordem de merge:** primeiro a PR do serviço (a imagem precisa ter `migration:deploy`), depois a do
+  `infra-gcp`. Sem o script, o Job falha com "Missing script" e o deploy para. Em produção, a tag
+  precisa ser posterior à PR do serviço.
+
+Referências: `core` (`src/contexts/release`, infra-gcp#81), `bi` (bi#66, infra-gcp#62),
+`customer-engagement`, `finance-gateway`, `signature` e `maintenance` (infra-gcp#87).
 
 <!-- TODO(JIRA): remover o `DB_SYNC` de `src/config/mysqldb.config.ts` do uliving-packages (o
 `synchronize` lido de variável). Motivo: a regra acima vale para todos os back-ends, mas a mudança no
